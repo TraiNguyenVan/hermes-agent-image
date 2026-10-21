@@ -1,0 +1,33 @@
+services:
+  gateway:
+    image: nousresearch/hermes-agent:stable
+    container_name: hermes
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /home/yes/.hermes:/opt/data
+    environment:
+      # Match host file ownership (uid/gid 1000 == user "yes").
+      - HERMES_UID=1000
+      - HERMES_GID=1000
+      # Telegram (long-polling; no public webhook surface).
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ALLOWED_USERS=7208961162
+      # Speech-to-text (voice messages).
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      # Model provider: 9router over Tailscale.
+      - NINEROUTER_API_KEY=${NINEROUTER_API_KEY}
+      # Composio MCP (tools).
+      - COMPOSIO_API_KEY=${COMPOSIO_API_KEY}
+      # OpenAI-compatible API on loopback only.
+      - API_SERVER_ENABLED=true
+      - API_SERVER_HOST=127.0.0.1
+      - API_SERVER_PORT=8642
+      - API_SERVER_KEY=${API_SERVER_KEY}
+      # Dashboard: tailnet only, basic auth required (fails closed without it).
+      - HERMES_DASHBOARD=1
+      - HERMES_DASHBOARD_HOST=100.85.59.117
+      - HERMES_DASHBOARD_PORT=9119
+      - HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${HERMES_DASHBOARD_BASIC_AUTH_USERNAME}
+      - HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD}
+    command: ["gateway", "run"]
