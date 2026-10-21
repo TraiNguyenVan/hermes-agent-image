@@ -4,6 +4,17 @@ services:
     container_name: hermes
     restart: unless-stopped
     network_mode: host
+    # RAM guard rail. Idle stack is ~660 MB (gateway 417 + dashboard 240).
+    # 2.5 GB leaves ~3.8x headroom for a busy 1M-context session while
+    # capping the container at a third of the host's 7.8 GB.
+    # mem_reservation is the soft limit: the host may reclaim it under
+    # pressure before the hard cap is hit. memswap_limit is RAM+swap
+    # combined, so 3840m = 2560m RAM + 1280m swap: a memory spike
+    # degrades into the host's 4 GB swap pool instead of OOM-killing
+    # the gateway (s6 would restart it and lose the in-flight turn).
+    mem_limit: 2560m
+    mem_reservation: 768m
+    memswap_limit: 3840m
     volumes:
       - /home/yes/.hermes:/opt/data
     environment:

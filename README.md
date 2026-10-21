@@ -154,6 +154,37 @@ git history / the plan in `~/.opencode/plan/install-hermes-agent.md`).
 
 ---
 
+## Resource limits
+
+The container is capped so a runaway turn can never eat the host:
+
+```yaml
+mem_limit: 2560m       # hard cap: 2.5 GB RAM
+mem_reservation: 768m  # soft limit: host may reclaim under pressure
+memswap_limit: 3840m   # RAM + swap combined = 2.5 GB RAM + 1.25 GB swap
+```
+
+Inside the cgroup that resolves to `memory.max=2684354560` and
+`memory.swap.max=1342177280` — the 1.25 GB swap allowance is what keeps a
+memory spike from turning into an OOM kill. An OOM kill would be auto-restarted
+by s6, but it would drop the in-flight Telegram turn.
+
+Idle usage is ~660 MB (gateway ~417 MB + dashboard ~240 MB), so the cap leaves
+roughly 3.8x headroom for a busy 1M-context session on a 7.8 GB host.
+
+Check the live values:
+
+```sh
+docker inspect hermes --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.MemoryReservation}}'
+docker exec hermes cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max
+docker stats --no-stream hermes
+```
+
+Change the limits in `docker-compose.yml` and re-create the container
+(`docker compose up -d`) — a `restart` does not pick up new cgroup settings.
+
+---
+
 ## 2am checklist
 
 ```sh
