@@ -185,6 +185,46 @@ Change the limits in `docker-compose.yml` and re-create the container
 
 ---
 
+## Cloudflare Tunnel access
+
+The agent can fully drive the host's Cloudflare tunnel. The container shares
+the host's network namespace (`network_mode: host`), so it reaches the
+tunnel's metrics and public hostnames directly; bind mounts supply the rest.
+
+| What | Where in the container |
+|---|---|
+| Host's `cloudflared` binary (static ELF) | `/usr/local/bin/cloudflared` |
+| Tunnel config, origin cert, credentials | `/home/yes/.cloudflared/` (writable) |
+| Live log, pidfile, bridge handshake dir | `/home/yes/.local/state/cloudflared/` |
+| Control wrapper | `/usr/local/bin/cloudflared-ctl` |
+
+```sh
+docker exec hermes cloudflared-ctl status      # tunnel process status
+docker exec hermes cloudflared-ctl ready       # registered with the edge?
+docker exec hermes cloudflared-ctl restart     # restart the host's tunnel
+docker exec hermes cloudflared-ctl log         # tail the host's log
+docker exec hermes cloudflared-ctl metrics     # live cloudflared metrics
+docker exec hermes cloudflared-ctl info        # tunnel info via the API
+docker exec hermes cloudflared-ctl config      # effective ingress config
+```
+
+`TUNNEL_ORIGIN_CERT` points the CLI at the mounted cert, so `cloudflared
+tunnel info` and `tunnel route dns` work with no extra flags.
+
+**The bridge.** The container has its own PID namespace, so it cannot signal
+the host's `cloudflared` process. `--pid=host` would fix that but breaks
+s6-overlay (the entrypoint stops being PID 1) and takes the dashboard down
+with it. Instead, `~/bin/cloudflared-bridge.sh` runs on the host and watches
+`~/.local/state/cloudflared/ctl/` for requests; the container writes one and
+reads the reply. A supervised watcher (`bridge start`, kept alive by cron)
+picks requests up within ~1s. Requests carry a sequence number so a slow
+reply for an older action can never be read as the answer to a newer one.
+
+The bridge is **host-side only** — it acts on the host's real process. It
+does not grant the container any new host access beyond the tunnel itself.
+
+---
+
 ## 2am checklist
 
 ```sh
@@ -231,3 +271,7 @@ Pre-install backup of `~/.hermes`:
    dropped, not replayed.
 6. **The image is 4.57 GB** and the host has ~66 GB free. Never run
    `docker system prune`.
+7. **The agent can now restart the host's tunnel.** That is the point of the
+   bridge, but it means a mistaken `cloudflared-ctl restart` takes down every
+   public hostname (`*.mairapvipproforsure.id.vn`) for a few seconds. The
+   tunnel is supervised by cron and comes back on its own either way.

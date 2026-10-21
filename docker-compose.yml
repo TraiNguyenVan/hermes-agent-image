@@ -17,10 +17,36 @@ services:
     memswap_limit: 3840m
     volumes:
       - /home/yes/.hermes:/opt/data
+      # --- Cloudflare Tunnel access -------------------------------------
+      # The container shares the host's network namespace, so it can already
+      # reach the tunnel's metrics (127.0.0.1:20241) and its public
+      # hostnames. These mounts give it the rest:
+      #
+      #   /home/yes/.local/bin/cloudflared  the host's own binary (static
+      #                                     ELF, so it runs on Debian too)
+      #   /home/yes/.cloudflared            tunnel config + origin cert +
+      #                                     tunnel credentials
+      #   /home/yes/.local/state/cloudflared  live log, pidfile and the
+      #                                     bridge request/response dir
+      #
+      # Mounted read-only except the state dir (bridge handshake) and
+      # ~/.cloudflared, which stays writable so the agent can add or edit
+      # ingress routes in the live tunnel config.
+      - /home/yes/.local/bin/cloudflared:/usr/local/bin/cloudflared:ro
+      - /home/yes/.cloudflared:/home/yes/.cloudflared
+      - /home/yes/.local/state/cloudflared:/home/yes/.local/state/cloudflared
+      - /home/yes/bin/cloudflared-ctl.sh:/usr/local/bin/cloudflared-ctl:ro
     environment:
       # Match host file ownership (uid/gid 1000 == user "yes").
       - HERMES_UID=1000
       - HERMES_GID=1000
+      # Cloudflare: point the CLI at the mounted origin cert so tunnel
+      # info / route dns work without copying credentials around.
+      - TUNNEL_ORIGIN_CERT=/home/yes/.cloudflared/cert.pem
+      # Extend the write-safe-root (os.pathsep list) so the agent may edit
+      # the tunnel's ingress config and hand requests to the host-side
+      # bridge, without widening it to the whole filesystem.
+      - HERMES_WRITE_SAFE_ROOT=/opt/data:/home/yes/.cloudflared:/home/yes/.local/state/cloudflared
       # Telegram (long-polling; no public webhook surface).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - TELEGRAM_ALLOWED_USERS=7208961162
