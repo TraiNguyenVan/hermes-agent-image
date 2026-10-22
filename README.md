@@ -239,6 +239,54 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 ---
 
+## Updating
+
+```sh
+cd ~/hermes-container
+./update.sh check              # current vs available, no changes
+./update.sh rehearsal v0.22.4  # dry-run the new image against a COPY of the data
+./update.sh apply v0.22.4      # backup -> pull -> recreate -> verify
+./update.sh verify             # run the health checks on their own
+./update.sh rollback <digest>  # return to a previous image
+```
+
+`update.sh apply` pins `docker-compose.yml` to an exact image digest, so the
+running container can never drift to a newer build on its own. `stable` is a
+floating tag; without the pin, `docker compose pull` would silently move it.
+
+**Always rehearse first.** `apply` touches the live `~/.hermes`. The rehearsal
+runs the candidate image against a copy, so the live volume is only ever
+touched by an image you have already seen boot cleanly.
+
+### Failure cases
+
+| # | Case | Symptom | Handling |
+|---|---|---|---|
+| 1 | **Malformed `config.yaml`** | Hermes does **not** crash — it falls back to built-in defaults with a warning. Gateway "runs", model shows `(not set)`, Telegram platform vanishes, all saved settings ignored. | `update.sh verify` runs `hermes config check` (exit 1 on malformed) and checks for `Model: (not set)`. A corrupt copy is saved to `~/.hermes/backups/config/config.yaml.corrupt.*`. |
+| 2 | **Config schema migration** | The new image bumps `_config_version` and stage2 rewrites `config.yaml` in place. | Automatic: `docker_config_migrate.py` snapshots to `~/.hermes/backups/config/` first and restores it if the migration fails. Rehearsal shows the before/after hash and diff. |
+| 3 | **Migration below the support floor** | A config older than schema v12 cannot be auto-migrated; the boot warns and continues on the old file. | Never applies here (config is v51, floor is v12). |
+| 4 | **Two gateways on one data volume** | Concurrent gateways corrupt `state.db` (19 MB, 43 tables) and the two fight over the Telegram long-poll. | `update.sh` preflight refuses to apply if any other Hermes container is running. |
+| 5 | **Telegram 409 / dropped backlog** | A second poller on the same bot token causes 409 conflicts; the losing side retries 5x (15–55 s) then dies. | Same preflight guard. |
+| 6 | **Dependency generation mismatch** | `~/.hermes/installs/` holds a PM generation (6.3 GB) with its own venv. If it is lost, plugins lose their deps (`ModuleNotFoundError: supermemory`) and MCP servers break. | `installs/` is part of the bind mount, so it survives. The rehearsal hardlinks it and fails loudly on `ModuleNotFoundError`. |
+| 7 | **Bundled skills churn** | A new image ships different bundled skills; stage2 re-syncs them over the local copies. | `skills_sync.py` is hash-aware: it only overwrites a local skill when it still matches the origin hash, so customised skills are preserved. |
+| 8 | **Disk exhaustion** | Each image is 4.57 GB; the old one must be kept for rollback. | Preflight requires 12 GB free. Never `docker system prune` — delete images individually. |
+| 9 | **Rollback after a bad migration** | Going back to the old image is not enough if the new image already rewrote `config.yaml`. | `update.sh rollback` restores the image; the config backup (`~/backups/hermes-updates/critical-<stamp>.tgz`) is restored on top if needed. |
+| 10 | **Port collision** | Dashboard 9119 and API 8642 are on the host network; a stale container still holding them blocks the new one. | `apply` recreates with `--force-recreate` (stop-then-start), and verify checks both return 200. |
+
+### Backups
+
+| What | Where | Size |
+|---|---|---|
+| Quick state snapshot | `~/.hermes/state-snapshots/<stamp>-<label>/` | 19 MB, ~4 s |
+| Critical files | `~/backups/hermes-updates/critical-<stamp>.tgz` | 57 KB |
+| Pre-update state record | `~/backups/hermes-updates/state-<stamp>.txt` | 275 B |
+| Full archive | `hermes backup -o <path>.zip` | 236 MB, ~54 s |
+
+`hermes backup --quick` is the one to run before anything risky — it captures
+config, `state.db`, `.env`, auth and cron in about four seconds.
+
+---
+
 ## Rollback
 
 ```sh

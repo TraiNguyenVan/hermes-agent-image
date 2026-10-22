@@ -1,6 +1,6 @@
 services:
   gateway:
-    image: nousresearch/hermes-agent:stable
+    image: nousresearch/hermes-agent@sha256:7a69201726bc64db2072a1371557137c23312d29705cda2b8ea2a0214a50a4cf
     container_name: hermes
     restart: unless-stopped
     network_mode: host
