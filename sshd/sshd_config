@@ -1,0 +1,11 @@
+ListenAddress 100.85.59.117
+Port 2222
+HostKey /etc/ssh/hostkeys/ssh_host_ed25519_key
+AuthorizedKeysFile /etc/ssh/hermes_authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers hermes
+UsePAM no
+Subsystem sftp internal-sftp
+SetEnv PATH=/opt/hermes/bin:/opt/hermes/.venv/bin:/opt/data/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HERMES_HOME=/opt/data HERMES_PYTHON=/opt/hermes/.venv/bin/python HERMES_RUNTIME_DIR=/opt/hermes/tools HERMES_TUI_DIR=/opt/hermes/ui-tui HERMES_WEB_DIST=/opt/hermes/hermes_cli/web_dist

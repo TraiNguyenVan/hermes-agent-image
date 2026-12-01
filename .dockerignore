@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!sshd/
+!sshd/run
+!sshd/sshd_config
