@@ -213,16 +213,15 @@ jobs:
             echo "- image: \`$id\`"
             echo "- context: \`${{ steps.ctx.outputs.hash }}\`"
             echo
+            echo "To deploy, point the image in \`docker-compose.yml\` at that tag and recreate:"
+            echo
             echo '```sh'
-            echo "docker pull $IMAGE"
-            echo "docker tag $IMAGE hermes-agent-ssh:local"
+            echo "docker compose pull"
+            echo "docker compose up -d"
             echo '```'
             if [ "${{ steps.rev.outputs.sha }}" = "${{ steps.rev.outputs.main }}" ]; then
               echo
-              echo "This commit is main's head, so \`:latest\` points here too:"
-              echo
-              echo '```sh'
-              echo "docker pull ghcr.io/${{ steps.owner.outputs.owner }}/hermes-agent-ssh:latest"
-              echo '```'
+              echo "This commit is main's head, so \`:latest\` points here too. Deploying the"
+              echo "commit tag above is still preferred: \`:latest\` moves, that one does not."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

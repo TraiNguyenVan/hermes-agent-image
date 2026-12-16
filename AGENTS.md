@@ -2,8 +2,8 @@
 
 Runbook for this repo. Auto-injected into Hermes' context when it works here.
 
-The upstream image tag lives in `Dockerfile`; resource limits and ports live in
-`docker-compose.yml` and the SSH configuration. Read them there.
+The deployed image tag lives in `docker-compose.yml`; resource limits and ports
+live there and in the SSH configuration. Read them there.
 
 **Do not append status updates, timestamps, or changelog entries to this
 file.** It describes current state, not history. History belongs in git.
@@ -56,7 +56,8 @@ hermes                                # host wrapper for CLI/TUI
 hermes tui                            # TUI (needs a TTY)
 ```
 
-`hermes update` is not supported in Docker — rebuild the image.
+`hermes update` is not supported in Docker — build and deploy a new image
+(see *Updating the image*).
 
 ### Remote shell
 
@@ -196,18 +197,37 @@ for a few seconds. Cron supervision recovers it either way.
 
 ## Updating the image
 
+Nothing is compiled on this host. GitHub Actions builds the image and pushes it
+to GHCR; the host pulls and runs it.
+
 ```sh
 cd ~/hermes-container
-docker compose build --pull
+gh workflow run build-image.yml                     # current upstream main
+gh workflow run build-image.yml -f sha=<40-char>    # one specific commit
+gh run watch "$(gh run list --workflow=build-image.yml -L1 \
+    --json databaseId -q '.[0].databaseId')" --exit-status
+```
+
+Cold ~14 min, warm ~6 min; the run summary prints the finished tag. Bump the
+tag in `docker-compose.yml`, then:
+
+```sh
 docker compose up -d
 ```
 
-The Dockerfile builds on the floating upstream `stable` tag and adds SSH. The
-container is replaced and the bot is briefly offline; data stays in `~/.hermes`.
-Hermes migrates configuration on startup and saves timestamped config and
-environment backups when needed. The update has no rehearsal, automatic health
-check or automatic rollback. Older images can be removed individually with
-`docker image rm` when unused. Never use `docker system prune`.
+Compose names the image directly and has no `build:` section, so `up -d` pulls
+the tag and recreates the container.
+
+`build-image.yml` builds two layers — upstream source at the pinned commit, then
+this repo's Dockerfile plus `sshd/` — smoke-tests that the gateway answers on
+9119 and 8642, and pushes `hermes-agent-ssh:<commit>`. `:latest` follows main's
+head only. The container is replaced and the bot is briefly offline; data stays
+in `~/.hermes`. Hermes migrates configuration on startup and saves timestamped
+config and environment backups. There is no rehearsal, automatic health check or
+automatic rollback — use the README's cutover and rollback procedure.
+`scripts/build-upstream.sh` builds and verifies the same image locally when GHCR
+is unreachable. Remove old images individually with `docker image rm`; never use
+`docker system prune`.
 
 ## Rules
 

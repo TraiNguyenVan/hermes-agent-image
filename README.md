@@ -17,16 +17,40 @@ docker compose ps                 # status
 docker compose logs -f            # follow logs
 docker exec hermes hermes status  # gateway + platforms
 
-docker compose build --pull       # rebuild with the current stable image
+docker compose pull               # fetch the pinned image from GHCR
 docker compose up -d              # replace the container
 ```
 
 ## Build an upstream commit
 
-Building happens on GitHub Actions — `.github/workflows/build-image.yml` builds
-both layers and pushes `hermes-agent-ssh:<sha>` to GHCR, so the host only pulls.
-The script below stays as the offline path: it builds and verifies locally
-without a runner or a registry.
+The image is built on GitHub Actions, not on this host.
+`.github/workflows/build-image.yml` pins an upstream commit, builds both layers,
+pushes `ghcr.io/trainguyenvan/hermes-agent-ssh:<commit>` to GHCR, and boots the
+result to check that it serves before the tag is trusted.
+
+```sh
+cd ~/hermes-container
+
+gh workflow run build-image.yml                     # current upstream main
+gh workflow run build-image.yml -f sha=<40-char>    # one specific commit
+gh run watch "$(gh run list --workflow=build-image.yml -L1 \
+    --json databaseId -q '.[0].databaseId')" --exit-status
+```
+
+Cold ~14 min, warm ~6 min. The run summary prints the finished tag. Every image
+carries `org.opencontainers.image.revision` (upstream commit) and
+`dev.hermes.context-sha256` (build context), so what is deployed is identifiable.
+`:latest` follows main's head only — a pinned older commit publishes just its own
+tag, never moving `latest` backwards.
+
+Nothing is compiled locally, so `docker-compose.yml` names the published tag
+directly and carries no `build:` section; `docker compose up -d` pulls it. Use
+the cutover below to deploy.
+
+### Offline build
+
+`scripts/build-upstream.sh` builds and verifies the same two layers on this
+host, without a runner or a registry. Use it when GHCR is unreachable.
 
 Run from this repository on the Docker host. The build runs on the default
 BuildKit builder, so the upstream image lands directly in the local image store
@@ -38,8 +62,10 @@ configuration, then verifies the result in a disposable container.
 ./scripts/build-upstream.sh "$revision"  # use a full SHA already on main
 ```
 
-The script prints the verified `hermes-agent-ssh:<sha>` tag and image ID.
-Use the image's OCI revision label to identify the checkout. Reuse is keyed on
+The script prints the verified `hermes-agent-ssh:<sha>` tag and image ID. That
+tag is local, so deploying it means pointing `image:` at `hermes-agent-ssh:<sha>`
+instead of the GHCR ref; the cutover below rewrites either form. The image's OCI
+revision label still identifies the checkout it came from. Reuse is keyed on
 the revision *and* the build context (`Dockerfile`, `.dockerignore`, `sshd/`),
 recorded in the `dev.hermes.context-sha256` label: editing either rebuilds the
 candidate instead of reusing the old one, and because the base tag is unchanged
@@ -57,6 +83,12 @@ revision pays a source rebuild and one package download. Remove old candidate
 images individually once they are no longer needed.
 
 ### Manual cutover
+
+Cutover assumes a gateway container is already running, because it captures the
+running image to roll back to. Starting cold from nothing — no `hermes`
+container to inspect — is simply `docker compose pull && docker compose up -d`
+with the tag already in `docker-compose.yml`; skip to that and keep the state
+backup.
 
 1. Set `revision` to the upstream commit CI built and verified, and
    `backup_parent` to a protected directory on a separate mounted
@@ -81,7 +113,8 @@ images individually once they are no longer needed.
    docker compose stop gateway
    sudo tar --numeric-owner --acls --xattrs -cpf "$backup_dir/state.tar" -C /home/yes .hermes
    sudo tar -tf "$backup_dir/state.tar" >/dev/null
-   sed -i "s|^\([[:space:]]*image:[[:space:]]*\)ghcr\.io/trainguyenvan/hermes-agent-ssh:.*$|\1$candidate|" docker-compose.yml
+   sed -i "s|^\([[:space:]]*image:[[:space:]]*\).*hermes-agent-ssh:.*$|\1$candidate|" docker-compose.yml
+   grep -qF "image: $candidate" docker-compose.yml
    docker compose up -d gateway
    ```
 
@@ -108,7 +141,8 @@ sudo tar --numeric-owner --acls --xattrs -xpf "$backup_dir/state.tar" -C "$resto
 test -d "$restore_dir/.hermes"
 mv /home/yes/.hermes "$restore_dir/candidate-state"
 mv "$restore_dir/.hermes" /home/yes/.hermes
-sed -i "s|^\([[:space:]]*image:[[:space:]]*\)ghcr\.io/trainguyenvan/hermes-agent-ssh:.*$|\1$previous_image|" docker-compose.yml
+sed -i "s|^\([[:space:]]*image:[[:space:]]*\).*hermes-agent-ssh:.*$|\1$previous_image|" docker-compose.yml
+grep -qF "image: $previous_image" docker-compose.yml
 docker compose up -d gateway
 ```
 
