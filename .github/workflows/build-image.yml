@@ -19,7 +19,8 @@ on:
     paths: ['.github/workflows/build-image.yml']
   # Keeps :latest within a day of upstream main without anyone dispatching.
   # :latest only ever moves to main's head, so a scheduled run that finds the
-  # same commit re-pushes an identical manifest and changes nothing.
+  # same commit rebuilds nothing and re-tags the same layers — the index digest
+  # still changes, because mode=max provenance records the run that made it.
   schedule:
     - cron: '17 3 * * *'
 
