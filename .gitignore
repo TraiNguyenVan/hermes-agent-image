@@ -2,3 +2,7 @@
 *.local
 dashboard-credentials.txt
 secrets/
+
+# Local agent session data and machine-specific compose overrides.
+.codex-attachments/
+docker-compose.override.yml

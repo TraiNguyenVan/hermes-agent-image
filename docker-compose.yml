@@ -1,3 +1,10 @@
+# Hindsight memory service, owned by this project so `docker compose up/down`
+# here manages it too. Its config and .env stay in ~/.hermes/hindsight, which
+# is /opt/data/hindsight inside the Hermes container. The include path is the
+# host view because compose for this project runs on the host.
+include:
+  - path: /home/yes/.hermes/hindsight/docker-compose.yml
+
 services:
   gateway:
     image: hermes-agent-ssh:local
@@ -6,18 +13,36 @@ services:
     restart: unless-stopped
     network_mode: host
     # RAM guard rail. Idle stack is ~660 MB (gateway 417 + dashboard 240).
-    # 2.5 GB leaves ~3.8x headroom for a busy 1M-context session while
-    # capping the container at a third of the host's 7.8 GB.
+    # 4 GB leaves ~6.2x headroom for a busy 1M-context session while
+    # capping the container at about 51% of the host's 7.8 GB.
     # mem_reservation is the soft limit: the host may reclaim it under
     # pressure before the hard cap is hit. memswap_limit is RAM+swap
-    # combined, so 3840m = 2560m RAM + 1280m swap: a memory spike
+    # combined, so 5376m = 4096m RAM + 1280m swap: a memory spike
     # degrades into the host's 4 GB swap pool instead of OOM-killing
     # the gateway (s6 would restart it and lose the in-flight turn).
-    mem_limit: 2560m
+    mem_limit: 4096m
     mem_reservation: 768m
-    memswap_limit: 3840m
+    memswap_limit: 5376m
+    device_cgroup_rules:
+      - 'c 189:* rwm'
     volumes:
       - /home/yes/.hermes:/opt/data
+      # This repository at the same path it has on the host, so the runbook's
+      # host paths resolve identically inside the container and the agent can
+      # read and edit the Dockerfile, compose file and docs in place.
+      # Writable: uid 1000 here is the host's "yes", so edits keep ownership.
+      - /home/yes/hermes-container:/home/yes/hermes-container
+      - /home/yes/.hermes/projects/zalo/deploy/zalo-receiver:/etc/s6-overlay/s6-rc.d/zalo-receiver:ro
+      - /home/yes/.hermes/projects/zalo/deploy/user-zalo-receiver:/etc/s6-overlay/s6-rc.d/user/contents.d/zalo-receiver:ro
+      - /dev/bus/usb:/dev/bus/usb
+      - /home/yes/.ssh/authorized_keys:/etc/ssh/hermes_authorized_keys:ro
+      - ./sshd/sshd_config:/etc/ssh/hermes_sshd_config:ro
+      - /home/yes/.hermes/ssh-host-keys:/etc/ssh/hostkeys:ro
+      # Host Docker control; the image adds hermes to the socket's group at boot.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Use the host's Compose plugin and its musl loader in the Debian image.
+      - /usr/libexec/docker/cli-plugins/docker-compose:/usr/local/lib/docker/cli-plugins/docker-compose:ro
+      - /lib/ld-musl-x86_64.so.1:/lib/ld-musl-x86_64.so.1:ro
       # --- Cloudflare Tunnel access -------------------------------------
       # The container shares the host's network namespace, so it can already
       # reach the tunnel's metrics (127.0.0.1:20241) and its public
@@ -47,7 +72,7 @@ services:
       # Extend the write-safe-root (os.pathsep list) so the agent may edit
       # the tunnel's ingress config and hand requests to the host-side
       # bridge, without widening it to the whole filesystem.
-      - HERMES_WRITE_SAFE_ROOT=/opt/data:/home/yes/.cloudflared:/home/yes/.local/state/cloudflared
+      - HERMES_WRITE_SAFE_ROOT=/opt/data:/home/yes/hermes-container:/home/yes/.cloudflared:/home/yes/.local/state/cloudflared
       # Telegram (long-polling; no public webhook surface).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - TELEGRAM_ALLOWED_USERS=7208961162

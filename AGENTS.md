@@ -2,8 +2,8 @@
 
 Runbook for this repo. Auto-injected into Hermes' context when it works here.
 
-Authoritative values (image digest, resource limits, ports) live in
-`docker-compose.yml`. Read them there; don't copy them here.
+The upstream image tag lives in `Dockerfile`; resource limits and ports live in
+`docker-compose.yml` and the SSH configuration. Read them there.
 
 **Do not append status updates, timestamps, or changelog entries to this
 file.** It describes current state, not history. History belongs in git.
@@ -18,7 +18,7 @@ image can be replaced without touching state.
 
 ```
 host
-├─ docker "hermes"        upstream image, digest-pinned in compose
+├─ docker "hermes"        upstream stable image with SSH added
 │   ├─ s6 → gateway       Telegram long-polling
 │   ├─ s6 → dashboard     tailnet, login form + session cookie
 │   └─     api_server     loopback, bearer key
@@ -29,8 +29,15 @@ host
 ```
 
 Host networking: reaches host loopback services (9router, redis, mysql), binds
-host ports directly. No docker socket, no `~/.ssh`, no `~/.zeroclaw`, no
+host ports directly. The host Docker socket is mounted, giving Hermes full
+control of the host Docker daemon and effectively root access to the host.
+Docker-created containers are siblings and do not inherit Hermes' RAM cap.
+No `~/.ssh`, no `~/.zeroclaw`, no
 shared skill collection.
+
+The image detects the socket's group at boot and adds the `hermes` user to it.
+Docker bind-mount source paths refer to the host filesystem. Docker Compose uses the host's
+read-only CLI plugin and musl loader; `docker compose` runs inside Hermes.
 
 ## Commands
 
@@ -49,7 +56,20 @@ hermes                                # host wrapper for CLI/TUI
 hermes tui                            # TUI (needs a TTY)
 ```
 
-`hermes update` is not supported in Docker — pull a new image.
+`hermes update` is not supported in Docker — rebuild the image.
+
+### Remote shell
+
+From another device on the tailnet, using a key authorized on the host:
+
+```sh
+ssh -p 2222 hermes@node0
+```
+
+Use `hermes@100.85.59.117` if the hostname does not resolve. SSH runs inside
+the container, listens on the Tailscale address only, and supports SFTP.
+Host keys persist in `~/.hermes/ssh-host-keys/`; the host's authorized keys
+are mounted read-only. Password and root SSH login are disabled.
 
 ### Config
 
@@ -178,68 +198,27 @@ for a few seconds. Cron supervision recovers it either way.
 
 ```sh
 cd ~/hermes-container
-./update.sh check              # current vs available, no changes
-./update.sh rehearsal <version>  # dry-run against a COPY of the data
-./update.sh apply <version>      # backup -> pull -> recreate -> verify
-./update.sh verify             # health checks alone
-./update.sh rollback <digest>  # return to a previous image
+docker compose build --pull
+docker compose up -d
 ```
 
-`apply` pins compose to an exact digest so the container can't drift on its
-own. `stable` is a floating tag; without the pin, `docker compose pull` moves
-it silently.
-
-**Always rehearse first.** `apply` touches live `~/.hermes`; the rehearsal
-boots the candidate image against a copy, so live data only ever meets an
-image already seen booting cleanly.
-
-### Failure cases
-
-| Case | Symptom | Handling |
-|---|---|---|
-| **Malformed `config.yaml`** | Hermes doesn't crash — falls back to built-in defaults with a warning. Gateway "runs", model unset, Telegram platform vanishes, settings ignored. | `verify` runs `hermes config check` (non-zero on malformed) and checks for an unset model. Corrupt copy kept in `~/.hermes/backups/config/`. |
-| **Schema migration** | A new image may bump the schema version and rewrite `config.yaml` in place. | Automatic: the image snapshots to `~/.hermes/backups/config/`, restores on failure. Rehearsal prints the diff. |
-| **Migration below support floor** | Very old configs can't auto-migrate; boot warns and continues on the old file. | Only for very old configs. |
-| **Two gateways, one data volume** | Concurrent gateways corrupt the state database and fight over the Telegram long-poll. | Preflight refuses to apply while another Hermes container runs. |
-| **Telegram conflict** | Second poller on the same token gets HTTP 409; loser retries, then dies. | Same preflight guard. |
-| **Dependency generation mismatch** | The PM generation under `~/.hermes/installs/` holds plugin deps in its own venv. Lost → plugins lose deps, MCP servers break. | It's in the bind mount, so it survives. Rehearsal hardlinks it and fails loudly on a missing module. |
-| **Bundled skills churn** | A new image re-syncs bundled skills over local copies. | Sync is hash-aware: overwrites only when the local copy still matches the origin hash. Customised and user-added skills survive. |
-| **Disk exhaustion** | Each image is multi-GB; the previous one is kept for rollback. | Preflight checks free space. Never `docker system prune` — delete images individually. |
-| **Rollback after bad migration** | Restoring the old image isn't enough if the new image already rewrote `config.yaml`. | `rollback` restores the image; restore the saved config on top if needed. |
-| **Port collision** | Dashboard and API bind host-network ports; a stale container holding them blocks the new one. | `apply` recreates stop-then-start; verify checks both answer. |
-
-### Backups
-
-`hermes backup --quick` before anything risky: config, state, secrets, auth,
-cron in seconds. A full archive is larger and slower but holds everything.
-
-`update.sh apply` backs up on its own: quick state snapshot, tarball of the
-critical files, and a record of the exact image and config that were running.
-
-## Health check
-
-```sh
-cd ~/hermes-container && ./update.sh verify
-```
-
-Covers: binary runs, config parses, gateway up, Telegram attached, default
-model responds, a Gemini 3.8 model responds, both HTTP surfaces answer, config
-keeps its schema stamp, ninerouter allowlist intact, RAM cap enforced.
+The Dockerfile builds on the floating upstream `stable` tag and adds SSH. The
+container is replaced and the bot is briefly offline; data stays in `~/.hermes`.
+Hermes migrates configuration on startup and saves timestamped config and
+environment backups when needed. The update has no rehearsal, automatic health
+check or automatic rollback. Older images can be removed individually with
+`docker image rm` when unused. Never use `docker system prune`.
 
 ## Rules
 
 1. **Don't edit the `model:` block.** The Nous Portal default is deliberate.
 2. **Don't touch 9router.** Add models to Hermes' `providers.ninerouter.models`.
-3. **Never `docker system prune`** — deletes the rollback image. Use
-   `docker rmi` per image.
+3. **Never `docker system prune`.** Remove unneeded images individually.
 4. **Never two gateways on one data volume.**
 5. **Never `docker exec hermes hermes …` without `-u 1000`** for writes —
    root-owned files break the gateway on next boot.
-6. **Always rehearse before applying an image update.**
-7. **Never `docker compose pull`** — it moves the floating tag. Use
-   `./update.sh apply`.
-8. **Leave `~/.zeroclaw` intact** — it still decrypts all four credentials.
-9. **Don't log into this file.** No status updates, timestamps, or changelog
+6. **Leave `~/.zeroclaw` intact** — it still decrypts all four credentials.
+7. **Don't log into this file.** No status updates, timestamps, or changelog
    entries — those go in git history.
 
 ## Known residuals
@@ -261,7 +240,7 @@ keeps its schema stamp, ninerouter allowlist intact, RAM cap enforced.
 8. **`hermes doctor` reports npm advisories** in the web and TUI workspaces.
    Needs an upstream lockfile fix, then a rebuilt image.
 
-## Rollback
+## Stopping the container
 
 ```sh
 cd ~/hermes-container && docker compose down
