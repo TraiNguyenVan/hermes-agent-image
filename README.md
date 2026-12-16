@@ -26,7 +26,9 @@ docker compose up -d              # replace the container
 The image is built on GitHub Actions, not on this host.
 `.github/workflows/build-image.yml` pins an upstream commit, builds both layers,
 pushes `ghcr.io/trainguyenvan/hermes-agent-ssh:<commit>` to GHCR, and boots the
-result to check that it serves before the tag is trusted.
+result to check that it serves before the tag is trusted. It runs daily at
+03:17 UTC on its own, so dispatching is only for building immediately or for
+pinning a commit.
 
 ```sh
 cd ~/hermes-container
@@ -206,7 +208,8 @@ release is already installed the installer says so and exits.
 `~/.local/bin/hermes-light-build` still builds from a local checkout when
 Actions is unreachable.
 
-The workflow is meant to run on a daily schedule. It still makes one release
-per upstream commit, and a run for a commit that is already published skips the
+The workflow runs daily at 04:43 UTC, an hour after the image build, so both
+lanes normally land on the same upstream commit. It still makes one release per
+upstream commit, and a run for a commit that is already published skips the
 build and succeeds, so a green run means "already current" and the scheduled
 job does not go red every day after the first one.

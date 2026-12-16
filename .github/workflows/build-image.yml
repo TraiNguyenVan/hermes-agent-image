@@ -17,6 +17,11 @@ on:
   push:
     branches: [master]
     paths: ['.github/workflows/build-image.yml']
+  # Keeps :latest within a day of upstream main without anyone dispatching.
+  # :latest only ever moves to main's head, so a scheduled run that finds the
+  # same commit re-pushes an identical manifest and changes nothing.
+  schedule:
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read

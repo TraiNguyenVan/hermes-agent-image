@@ -32,6 +32,11 @@ on:
         required: false
         default: ''
         type: string
+  # Runs after build-image, so both lanes usually land on the same upstream
+  # commit. A run whose commit is already published skips the build below and
+  # succeeds, which is what makes a daily schedule safe to leave alone.
+  schedule:
+    - cron: '43 4 * * *'
 
 # Read-only by default. The build compiles upstream's source and runs upstream's
 # build script, so that job never holds a token that can write here; the publish

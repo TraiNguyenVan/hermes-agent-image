@@ -198,7 +198,8 @@ for a few seconds. Cron supervision recovers it either way.
 ## Updating the image
 
 Nothing is compiled on this host. GitHub Actions builds the image and pushes it
-to GHCR; the host pulls and runs it.
+to GHCR; the host pulls and runs it. Runs daily at 03:17 UTC on its own, so the
+manual dispatch below is only for building now or pinning a commit.
 
 ```sh
 cd ~/hermes-container
@@ -231,13 +232,17 @@ automatic rollback — use the README's cutover and rollback procedure.
 is unreachable. Remove old images individually with `docker image rm`; never use
 `docker system prune`.
 
+GitHub disables a scheduled workflow after 60 days without repository activity
+and emails a warning; any push to `master` re-enables it. If `:latest` stops
+moving for no reason, check that before debugging the build.
+
 ## Updating the desktop client
 
 The Electron **light** client on the desktop host is built here too, by
 `build-light.yml`, and published as one prerelease per commit tagged
-`light-<sha7>`. The workflow is meant to run on a daily schedule; a run whose
-commit is already published skips the build and succeeds, so a green run means
-"already current".
+`light-<sha7>`. It runs daily at 04:43 UTC; a run whose commit is already
+published skips the build and succeeds, so a green run means "already current"
+and only a newly published commit triggers a build.
 
 ```sh
 gh workflow run build-light.yml -f sha=<40-char>   # only to build a commit by hand
