@@ -196,9 +196,17 @@ Upstream publishes no light artifact — every release lane in
 the only packaged light builds. They are **unofficial**: built from MIT-licensed
 source here, not a NousResearch release, and carrying no upstream signature.
 
-Install on the desktop host with `hermes-light-install <sha7>`, which downloads
-the release, checks the digest, re-checks the identity, moves the old payload to
+Install on the desktop host with `hermes-light-install` and no argument, which
+takes the newest published release, downloads it, checks the digest, re-checks
+the identity, moves the old payload to
 `~/.local/opt/hermes-light-8d035413.backup-<old>-before-<new>`, carries the user
 data over, rewrites the launcher, rotates old backups, then starts the app and
-waits for its window. `~/.local/bin/hermes-light-build` still builds from a local
-checkout when Actions is unreachable.
+waits for its window. Naming a `<sha7>` pins an exact commit; when the newest
+release is already installed the installer says so and exits.
+`~/.local/bin/hermes-light-build` still builds from a local checkout when
+Actions is unreachable.
+
+The workflow is meant to run on a daily schedule. It still makes one release
+per upstream commit, and a run for a commit that is already published skips the
+build and succeeds, so a green run means "already current" and the scheduled
+job does not go red every day after the first one.

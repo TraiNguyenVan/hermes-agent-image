@@ -7,6 +7,11 @@ name: build-light
 #
 #   gh workflow run build-light.yml -f sha=<40-char upstream SHA>
 #
+# Meant to run on a schedule as well, so a run for a commit that is already
+# published skips the build and succeeds: a daily run is green whether or not
+# upstream moved, and `hermes-light-install` with no argument picks up the
+# newest release.
+#
 # One release per commit, tagged light-<sha7>. The release is a prerelease and
 # says plainly that it is an unofficial build of MIT-licensed upstream code;
 # it is not a NousResearch artifact and carries no upstream signature.
@@ -52,6 +57,7 @@ jobs:
       sha: ${{ steps.rev.outputs.sha }}
       short: ${{ steps.rev.outputs.short }}
       sha256: ${{ steps.verify.outputs.sha256 }}
+      published: ${{ steps.exists.outputs.published }}
     steps:
       # The Electron/electron-builder output tree and node_modules together need
       # far more than the stock runner's ~14 GB.
@@ -117,10 +123,29 @@ jobs:
           echo "short=${revision:0:7}" >> "$GITHUB_OUTPUT"
           echo "Building upstream commit $revision"
 
+      # On a schedule this is the common outcome: upstream has not moved since
+      # the last run. Skip the build rather than making the release step fail,
+      # and leave the existing release alone.
+      - name: Check whether this commit is already published
+        id: exists
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHORT: ${{ steps.rev.outputs.short }}
+        run: |
+          set -euo pipefail
+          if gh release view "light-$SHORT" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "light-$SHORT is already published; nothing to build"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # Package names are the Ubuntu 24.04 (noble) ones. libxi-dev is what the
       # optional X11 HUD modifier helper needs; without it the build warns and
       # skips the helper, which is harmless but avoidable.
       - name: Install the build userland
+        if: steps.exists.outputs.published == 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -135,6 +160,7 @@ jobs:
       # A miss costs only time, never correctness, because preparation
       # re-verifies every input it finds.
       - name: Key the dependency cache on the checkout's lockfiles
+        if: steps.exists.outputs.published == 'false'
         id: locks
         shell: bash
         run: |
@@ -147,6 +173,7 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Cache desktop dependency inputs
+        if: steps.exists.outputs.published == 'false'
         # Pinned to a release commit, as upstream pins it: a tag is mutable.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -156,6 +183,7 @@ jobs:
             desktop-inputs-${{ runner.os }}-
 
       - name: Build the light bundle
+        if: steps.exists.outputs.published == 'false'
         shell: bash
         working-directory: ${{ runner.temp }}/upstream
         run: scripts/build-bundle.sh --variant light
@@ -163,6 +191,7 @@ jobs:
       # A binary that exists is not an artifact that works. Check the identity
       # the commit suffix is supposed to produce before publishing anything.
       - name: Verify the packaged identity
+        if: steps.exists.outputs.published == 'false'
         id: verify
         shell: bash
         working-directory: ${{ runner.temp }}/upstream
@@ -221,6 +250,7 @@ jobs:
       # The verified asset is the only thing that crosses into the publishing
       # job, which is what keeps a write token away from upstream's build.
       - name: Upload the verified asset
+        if: steps.exists.outputs.published == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hermes-light-asset
@@ -236,14 +266,19 @@ jobs:
             echo "### Hermes Light ${{ steps.rev.outputs.short }}"
             echo
             echo "- upstream commit: \`${{ steps.rev.outputs.sha }}\`"
-            echo "- asset: \`${{ steps.verify.outputs.size }}\` bytes"
-            echo "- sha256: \`${{ steps.verify.outputs.sha256 }}\`"
-            echo
-            echo "Verified and handed to the publish job."
+            if [ "${{ steps.exists.outputs.published }}" = "true" ]; then
+              echo "- release \`light-${{ steps.rev.outputs.short }}\` already exists; build skipped"
+            else
+              echo "- asset: \`${{ steps.verify.outputs.size }}\` bytes"
+              echo "- sha256: \`${{ steps.verify.outputs.sha256 }}\`"
+              echo
+              echo "Verified and handed to the publish job."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: build
+    if: needs.build.outputs.published == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # This job only signs a release: it downloads the asset the build verified

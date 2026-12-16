@@ -235,10 +235,12 @@ is unreachable. Remove old images individually with `docker image rm`; never use
 
 The Electron **light** client on the desktop host is built here too, by
 `build-light.yml`, and published as one prerelease per commit tagged
-`light-<sha7>`.
+`light-<sha7>`. The workflow is meant to run on a daily schedule; a run whose
+commit is already published skips the build and succeeds, so a green run means
+"already current".
 
 ```sh
-gh workflow run build-light.yml -f sha=<40-char>
+gh workflow run build-light.yml -f sha=<40-char>   # only to build a commit by hand
 ```
 
 Upstream ships no light artifact (every release lane hardcodes
@@ -248,12 +250,15 @@ NousResearch releases, no upstream signature. The job builds with upstream's own
 `Hermes Light <sha7>` / `com.nousresearch.hermes-light-<sha7>`, and attaches the
 sha256.
 
-On the desktop host, `hermes-light-install <sha7>` does the whole update:
-download, digest and identity checks, payload swap with the old build kept as
+On the desktop host, `hermes-light-install` with no argument takes the newest
+published release and does the whole update: download, digest and identity
+checks, payload swap with the old build kept as
 `~/.local/opt/hermes-light-8d035413.backup-<old>-before-<new>`, user data carried
 over, launcher rewritten, backups rotated, app started and checked for its
-window class. `hermes-light-build` is the offline fallback and builds from a
-local checkout; `--rotate-only` prunes rollback copies without building.
+window class. It exits with "nothing to do" when that release is already the
+installed commit (`--refresh` reinstalls it); a named `<sha7>` pins a commit.
+`hermes-light-build` is the offline fallback and builds from a local checkout;
+`--rotate-only` prunes rollback copies without building.
 
 ## Rules
 
