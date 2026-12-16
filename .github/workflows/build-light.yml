@@ -336,8 +336,9 @@ jobs:
           $(cat "$dir"/*.sha256)
           \`\`\`
 
-          Install on the desktop host with \`hermes-light-install ${SHORT}\`,
-          which checks that digest before touching the installed app.
+          Install on the desktop host with \`hermes-light-install\`, which picks
+          the newest release and checks that digest before touching the
+          installed app.
           EOF
 
           gh release create "$tag" \
@@ -358,6 +359,6 @@ jobs:
             echo "On the desktop host:"
             echo
             echo '```sh'
-            echo "hermes-light-install $SHORT"
+            echo "hermes-light-install"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
