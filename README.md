@@ -23,6 +23,11 @@ docker compose up -d              # replace the container
 
 ## Build an upstream commit
 
+Building happens on GitHub Actions — `.github/workflows/build-image.yml` builds
+both layers and pushes `hermes-agent-ssh:<sha>` to GHCR, so the host only pulls.
+The script below stays as the offline path: it builds and verifies locally
+without a runner or a registry.
+
 Run from this repository on the Docker host. The build runs on the default
 BuildKit builder, so the upstream image lands directly in the local image store
 with no client-side export. It adds this repository's packages and SSH
@@ -53,32 +58,31 @@ images individually once they are no longer needed.
 
 ### Manual cutover
 
-1. Set `revision` to the verified candidate SHA and `backup_parent` to a
-   protected directory on a separate mounted filesystem. Check both paths
-   with `df -h /home/yes/.hermes "$backup_parent"` and verify that the backup
+1. Set `revision` to the upstream commit CI built and verified, and
+   `backup_parent` to a protected directory on a separate mounted
+   filesystem. Check both paths with
+   `df -h /home/yes/.hermes "$backup_parent"` and verify that the backup
    filesystem has enough free space for the full state directory. Verify
    the host also has space to restore a second copy of the state if needed.
 2. Run the following in a shell with `set -e`. Save the printed backup
-   directory and rollback tag. Stopping the gateway starts the maintenance
+   directory and previous image. Stopping the gateway starts the maintenance
    window. If the backup fails, bring the old gateway back with
-   `docker compose up -d --no-build gateway` before retrying.
+   `docker compose up -d gateway` before retrying.
 
    ```sh
    set -e
-   candidate="hermes-agent-ssh:$revision"
+   candidate="ghcr.io/trainguyenvan/hermes-agent-ssh:$revision"
+   docker pull "$candidate"
    test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$candidate")" = "$revision"
-   rollback="hermes-agent-ssh:rollback-$(date -u +%Y%m%dT%H%M%SZ)"
-   previous_image=$(docker inspect -f '{{.Image}}' hermes)
-   docker tag "$previous_image" "$rollback"
-   docker tag "$previous_image" hermes-agent-ssh:local
+   previous_image=$(docker inspect -f '{{.Config.Image}}' hermes)
    backup_dir=$(mktemp -d "$backup_parent/hermes-XXXXXXXX")
-   printf 'Backup directory %s\nRollback image %s\n' "$backup_dir" "$rollback"
+   printf 'Backup directory %s\nPrevious image %s\n' "$backup_dir" "$previous_image"
 
    docker compose stop gateway
    sudo tar --numeric-owner --acls --xattrs -cpf "$backup_dir/state.tar" -C /home/yes .hermes
    sudo tar -tf "$backup_dir/state.tar" >/dev/null
-   docker tag "$candidate" hermes-agent-ssh:local
-   docker compose up -d --no-build gateway
+   sed -i "s|^\([[:space:]]*image:[[:space:]]*\)ghcr\.io/trainguyenvan/hermes-agent-ssh:.*$|\1$candidate|" docker-compose.yml
+   docker compose up -d gateway
    ```
 
 3. Compare the running image with the verified candidate using
@@ -98,14 +102,14 @@ migrated state available for inspection.
 set -e
 docker compose stop gateway
 sudo tar -tf "$backup_dir/state.tar" >/dev/null
-docker image inspect "$rollback" >/dev/null
+docker image inspect "$previous_image" >/dev/null 2>&1 || docker pull "$previous_image"
 restore_dir=$(mktemp -d /home/yes/hermes-restore-XXXXXXXX)
 sudo tar --numeric-owner --acls --xattrs -xpf "$backup_dir/state.tar" -C "$restore_dir"
 test -d "$restore_dir/.hermes"
 mv /home/yes/.hermes "$restore_dir/candidate-state"
 mv "$restore_dir/.hermes" /home/yes/.hermes
-docker tag "$rollback" hermes-agent-ssh:local
-docker compose up -d --no-build gateway
+sed -i "s|^\([[:space:]]*image:[[:space:]]*\)ghcr\.io/trainguyenvan/hermes-agent-ssh:.*$|\1$previous_image|" docker-compose.yml
+docker compose up -d gateway
 ```
 
 Repeat the live service checks after rollback.

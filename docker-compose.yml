@@ -7,8 +7,11 @@ include:
 
 services:
   gateway:
-    image: hermes-agent-ssh:local
-    build: .
+    # Built by .github/workflows/build-image.yml and pulled from GHCR; this
+    # repo no longer builds the image. The tag is the upstream commit, which is
+    # immutable: `:latest` moves, this does not, so what runs is exactly what
+    # CI tested for that revision. Change this line to deploy a new build.
+    image: ghcr.io/trainguyenvan/hermes-agent-ssh:f40cda1702fdb63bb2cbd82ec4744b5778a7d0eb
     container_name: hermes
     restart: unless-stopped
     network_mode: host
