@@ -208,15 +208,17 @@ gh run watch "$(gh run list --workflow=build-image.yml -L1 \
     --json databaseId -q '.[0].databaseId')" --exit-status
 ```
 
-Cold ~14 min, warm ~6 min; the run summary prints the finished tag. Bump the
-tag in `docker-compose.yml`, then:
+Cold ~14 min, warm ~6 min; the run summary prints the finished tag. Compose
+follows `:latest`, which only moves to main's head, so a deploy is:
 
 ```sh
+docker compose pull
 docker compose up -d
 ```
 
-Compose names the image directly and has no `build:` section, so `up -d` pulls
-the tag and recreates the container.
+`pull` is what fetches the new image; `up -d` alone reuses the local one.
+Compose names the image directly and has no `build:` section, so nothing is
+ever compiled here.
 
 `build-image.yml` builds two layers — upstream source at the pinned commit, then
 this repo's Dockerfile plus `sshd/` — smoke-tests that the gateway answers on

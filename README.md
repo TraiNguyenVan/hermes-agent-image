@@ -44,8 +44,10 @@ carries `org.opencontainers.image.revision` (upstream commit) and
 tag, never moving `latest` backwards.
 
 Nothing is compiled locally, so `docker-compose.yml` names the published tag
-directly and carries no `build:` section; `docker compose up -d` pulls it. Use
-the cutover below to deploy.
+directly and carries no `build:` section. It follows `:latest`, which only ever
+moves to main's head, so a routine deploy is `docker compose pull` then
+`docker compose up -d`. To deploy one specific commit instead — or to roll back
+— use the cutover below, which pins the image line to that commit's tag.
 
 ### Offline build
 
