@@ -1,0 +1,268 @@
+name: build-light
+
+# Builds the Hermes light desktop client (Linux x86_64 AppImage) away from the
+# host and publishes it as a GitHub release, so updating the desktop stops
+# meaning "compile Electron locally". Upstream ships no light artifact: every
+# release lane in NousResearch/hermes-agent hardcodes --variant bundled.
+#
+#   gh workflow run build-light.yml -f sha=<40-char upstream SHA>
+#
+# One release per commit, tagged light-<sha7>. The release is a prerelease and
+# says plainly that it is an unofficial build of MIT-licensed upstream code;
+# it is not a NousResearch artifact and carries no upstream signature.
+#
+# The build itself is upstream's own. Never reimplement its steps here: it
+# changes with the checkout, and `scripts/build-bundle.sh --variant light` is
+# the interface upstream maintains.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Upstream hermes-agent commit (full 40-char SHA, reachable from main). Empty builds current main.'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-light-${{ inputs.sha || 'main' }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/NousResearch/hermes-agent.git
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # The Electron/electron-builder output tree and node_modules together need
+      # far more than the stock runner's ~14 GB.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      # A pinned commit must still be reachable from upstream main, exactly as
+      # build-image.yml requires: an arbitrary SHA (a fork's, a pull request's)
+      # is not code this repository vendored and has no business being built.
+      #
+      # Ancestry comes from the compare API, not from fetching main. Fetching
+      # main with --filter=blob:none and walking it with merge-base took 98 s
+      # from the host this was developed on, and the checkout after it then
+      # re-downloads every blob it touches, because a blobless clone is not a
+      # checkout. One depth-1 fetch of the commit itself is all the build reads.
+      - name: Fetch upstream at the requested commit
+        id: rev
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          upstream_slug="${UPSTREAM#https://github.com/}"; upstream_slug="${upstream_slug%.git}"
+          requested="$REQUESTED"
+          checkout="$RUNNER_TEMP/upstream"
+          rm -rf "$checkout"
+          git init -q "$checkout"
+          git -C "$checkout" remote add origin "$UPSTREAM"
+
+          if [ -n "$requested" ]; then
+            if ! printf '%s\n' "$requested" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::Not a full 40-character SHA: $requested"
+              exit 1
+            fi
+            # base...head: "behind" means head is an ancestor of base, which is
+            # upstream main. "identical" is main's head itself.
+            status=$(gh api "repos/$upstream_slug/compare/main...$requested" --jq .status)
+            case "$status" in
+              behind|identical) ;;
+              *) echo "::error::$requested is not reachable from upstream main (compare: $status)"; exit 1 ;;
+            esac
+            git -C "$checkout" fetch -q --depth=1 --no-tags origin "$requested"
+          else
+            git -C "$checkout" fetch -q --depth=1 --no-tags origin refs/heads/main
+          fi
+
+          revision="$(git -C "$checkout" rev-parse FETCH_HEAD)"
+          if [ -n "$requested" ] && [ "$revision" != "$requested" ]; then
+            echo "::error::Fetched $revision, requested $requested"
+            exit 1
+          fi
+          git -C "$checkout" checkout -q --detach "$revision"
+          echo "sha=$revision" >> "$GITHUB_OUTPUT"
+          echo "short=${revision:0:7}" >> "$GITHUB_OUTPUT"
+          echo "Building upstream commit $revision"
+
+      # Package names are the Ubuntu 24.04 (noble) ones. libxi-dev is what the
+      # optional X11 HUD modifier helper needs; without it the build warns and
+      # skips the helper, which is harmless but avoidable.
+      - name: Install the build userland
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
+            ca-certificates git build-essential rustc cmake file xz-utils zstd \
+            libatomic1 libx11-dev libxi-dev libxkbcommon0 \
+            libgtk-3-0t64 libnss3 libgbm1 libasound2t64
+
+      # Pinned toolchains (node, pnpm, python, uv), the Electron zip and the
+      # pnpm store: what makes a warm build minutes instead of tens of minutes.
+      # A miss costs only time, never correctness, because preparation
+      # re-verifies every input it finds.
+      - name: Key the dependency cache on the checkout's lockfiles
+        id: locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=$(
+            { sha256sum "$RUNNER_TEMP/upstream/pnpm-lock.yaml" \
+                        "$RUNNER_TEMP/upstream/apps/desktop/package.json"
+            } | sha256sum | cut -d' ' -f1
+          )
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache desktop dependency inputs
+        # Pinned to a release commit, as upstream pins it: a tag is mutable.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/upstream/.cache/desktop-inputs
+          key: desktop-inputs-${{ runner.os }}-${{ steps.locks.outputs.key }}
+          restore-keys: |
+            desktop-inputs-${{ runner.os }}-
+
+      - name: Build the light bundle
+        shell: bash
+        working-directory: ${{ runner.temp }}/upstream
+        run: scripts/build-bundle.sh --variant light
+
+      # A binary that exists is not an artifact that works. Check the identity
+      # the commit suffix is supposed to produce before publishing anything.
+      - name: Verify the packaged identity
+        id: verify
+        shell: bash
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          short='${{ steps.rev.outputs.short }}'
+          # The version in the filename tracks the target's pyproject, so match
+          # it rather than pinning 0.0.0.
+          images=(apps/desktop/release/HermesLight-*-linux-x86_64.AppImage)
+          [ "${#images[@]}" -eq 1 ] || {
+            echo "::error::expected one light AppImage, found ${#images[@]}"
+            find apps/desktop/release -mindepth 1 -maxdepth 1 -printf '  %f\n'
+            exit 1
+          }
+          appimage=${images[0]}
+          test -s "$appimage" || { echo "::error::empty AppImage at $appimage"; exit 1; }
+
+          unpack="$RUNNER_TEMP/unpack"
+          rm -rf "$unpack"; mkdir -p "$unpack"
+          cp "$appimage" "$unpack/HermesLight.AppImage"
+          chmod +x "$unpack/HermesLight.AppImage"
+          ( cd "$unpack" && ./HermesLight.AppImage --appimage-extract >/dev/null )
+
+          root="$unpack/squashfs-root"
+          test -x "$root/Hermes Light $short" || {
+            echo "::error::executable is not named 'Hermes Light $short'"
+            find "$root" -mindepth 1 -maxdepth 1 -printf '  %f\n'
+            exit 1
+          }
+          entry="$root/com.nousresearch.hermes-light-$short.desktop"
+          test -f "$entry" || { echo "::error::missing $entry"; exit 1; }
+          grep -qx "StartupWMClass=com.nousresearch.hermes-light-$short" "$entry" || {
+            echo "::error::desktop entry carries the wrong window class"
+            cat "$entry"
+            exit 1
+          }
+          strings "$root/resources/app.asar" | grep -q "com.nousresearch.hermes-light-$short" || {
+            echo "::error::packaged appId does not carry the commit suffix"
+            exit 1
+          }
+
+          out="$RUNNER_TEMP/asset"
+          mkdir -p "$out"
+          asset="$out/HermesLight-$short-linux-x86_64.AppImage"
+          cp "$appimage" "$asset"
+          chmod +x "$asset"
+          ( cd "$out" && sha256sum "$(basename "$asset")" > "HermesLight-$short-linux-x86_64.AppImage.sha256" )
+
+          {
+            echo "dir=$out"
+            echo "asset=$asset"
+            echo "sha256=$(cut -d' ' -f1 "$out/HermesLight-$short-linux-x86_64.AppImage.sha256")"
+            echo "size=$(stat -c %s "$asset")"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verified $(numfmt --to=iec "$(stat -c %s "$asset")") AppImage"
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha='${{ steps.rev.outputs.sha }}'
+          short='${{ steps.rev.outputs.short }}'
+          tag="light-$short"
+          dir='${{ steps.verify.outputs.dir }}'
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::release $tag already exists; a commit is published once"
+            exit 1
+          fi
+
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Hermes light desktop client for Linux x86_64, built from
+          [NousResearch/hermes-agent@${sha}](https://github.com/NousResearch/hermes-agent/commit/${sha}).
+
+          **Unofficial build.** Upstream publishes no light artifact, so this is
+          built here from MIT-licensed source. It is not a NousResearch release
+          and carries no upstream signature. It is only as trustworthy as the
+          commit above.
+
+          This variant is a remote-gateway client: it ships no Python agent
+          runtime and is not a smaller copy of the bundled build.
+
+          \`\`\`
+          $(cat "$dir"/*.sha256)
+          \`\`\`
+
+          Install on the desktop host with \`hermes-light-install ${short}\`,
+          which checks that digest before touching the installed app.
+          EOF
+
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Hermes Light ${short} (Linux x86_64)" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --prerelease \
+            "$dir"/*
+
+      - name: Summarize
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Hermes Light ${{ steps.rev.outputs.short }}"
+            echo
+            echo "- upstream commit: \`${{ steps.rev.outputs.sha }}\`"
+            echo "- tag: \`light-${{ steps.rev.outputs.short }}\`"
+            echo "- sha256: \`${{ steps.verify.outputs.sha256 }}\`"
+            echo
+            echo "On the desktop host:"
+            echo
+            echo '```sh'
+            echo "hermes-light-install ${{ steps.rev.outputs.short }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

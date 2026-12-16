@@ -47,6 +47,37 @@ Nothing is compiled locally, so `docker-compose.yml` names the published tag
 directly and carries no `build:` section; `docker compose up -d` pulls it. Use
 the cutover below to deploy.
 
+## Build the light desktop client
+
+The Electron **light** client (remote-gateway shell, no Python runtime) is built
+the same way, by `.github/workflows/build-light.yml`, and published as a GitHub
+release rather than an artifact, so it does not expire.
+
+```sh
+gh workflow run build-light.yml -f sha=<40-char>
+gh run watch "$(gh run list --workflow=build-light.yml -L1 \
+    --json databaseId -q '.[0].databaseId')" --exit-status
+```
+
+One release per commit, tagged `light-<sha7>`; a commit is published once and a
+rerun refuses to overwrite it. The run builds with upstream's own
+`scripts/build-bundle.sh --variant light`, unpacks the AppImage to check that it
+really carries the identity the commit suffix promises (`Hermes Light <sha7>`,
+`com.nousresearch.hermes-light-<sha7>`, that window class), and attaches the
+AppImage plus its sha256.
+
+Upstream publishes no light artifact — every release lane in
+`NousResearch/hermes-agent` hardcodes `--variant bundled` — so these releases are
+the only packaged light builds. They are **unofficial**: built from MIT-licensed
+source here, not a NousResearch release, and carrying no upstream signature.
+
+Install on the desktop host with `hermes-light-install <sha7>`, which downloads
+the release, checks the digest, re-checks the identity, moves the old payload to
+`~/.local/opt/hermes-light-8d035413.backup-<old>-before-<new>`, carries the user
+data over, rewrites the launcher, rotates old backups, then starts the app and
+waits for its window. `~/.local/bin/hermes-light-build` still builds from a local
+checkout when Actions is unreachable.
+
 ### Offline build
 
 `scripts/build-upstream.sh` builds and verifies the same two layers on this
