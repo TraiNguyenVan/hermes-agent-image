@@ -83,8 +83,10 @@ jobs:
 
           revision="${requested:-$(git -C "$checkout" rev-parse FETCH_HEAD)}"
           git -C "$checkout" checkout -q --detach "$revision"
+          main=$(git -C "$checkout" rev-parse FETCH_HEAD)
           echo "sha=$revision" >> "$GITHUB_OUTPUT"
-          echo "Building upstream commit $revision"
+          echo "main=$main" >> "$GITHUB_OUTPUT"
+          echo "Building upstream commit $revision (main is $main)"
 
       # Same reuse key as the script: the revision plus a hash of the build
       # context, so an edited Dockerfile or sshd/ can never be mistaken for an
@@ -124,6 +126,29 @@ jobs:
           cache-from: type=gha,scope=upstream
           cache-to: type=gha,mode=min,scope=upstream
 
+      # `:latest` only moves for the current main head. Dispatching a pinned
+      # older SHA publishes its own immutable tag and leaves latest alone.
+      - name: Compute tags
+        id: tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/${{ steps.owner.outputs.owner }}/hermes-agent-ssh"
+          sha='${{ steps.rev.outputs.sha }}'
+          main='${{ steps.rev.outputs.main }}'
+          list="$ref:$sha"
+          if [ "$sha" = "$main" ]; then
+            list="$list"$'\n'"$ref:latest"
+            echo "main head: tagging latest too"
+          else
+            echo "pinned commit, not main head: no latest tag"
+          fi
+          {
+            echo 'list<<EOF'
+            printf '%s\n' "$list"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build SSH wrapper
         uses: docker/build-push-action@v6
         with:
@@ -135,7 +160,7 @@ jobs:
             org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
             dev.hermes.context-sha256=${{ steps.ctx.outputs.hash }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          tags: ghcr.io/${{ steps.owner.outputs.owner }}/hermes-agent-ssh:${{ steps.rev.outputs.sha }}
+          tags: ${{ steps.tags.outputs.list }}
           push: true
           cache-from: type=gha,scope=wrapper
           cache-to: type=gha,mode=min,scope=wrapper
@@ -165,4 +190,12 @@ jobs:
             echo "docker pull $IMAGE"
             echo "docker tag $IMAGE hermes-agent-ssh:local"
             echo '```'
+            if [ "${{ steps.rev.outputs.sha }}" = "${{ steps.rev.outputs.main }}" ]; then
+              echo
+              echo "This commit is main's head, so \`:latest\` points here too:"
+              echo
+              echo '```sh'
+              echo "docker pull ghcr.io/${{ steps.owner.outputs.owner }}/hermes-agent-ssh:latest"
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
