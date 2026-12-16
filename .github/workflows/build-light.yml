@@ -11,6 +11,10 @@ name: build-light
 # says plainly that it is an unofficial build of MIT-licensed upstream code;
 # it is not a NousResearch artifact and carries no upstream signature.
 #
+# Two jobs, split on privilege: `build` compiles upstream's source with a
+# read-only token, and `publish` holds contents:write but only downloads the
+# verified asset and signs the release, never executing upstream code.
+#
 # The build itself is upstream's own. Never reimplement its steps here: it
 # changes with the checkout, and `scripts/build-bundle.sh --variant light` is
 # the interface upstream maintains.
@@ -24,8 +28,11 @@ on:
         default: ''
         type: string
 
+# Read-only by default. The build compiles upstream's source and runs upstream's
+# build script, so that job never holds a token that can write here; the publish
+# job below elevates for itself and never executes build code.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-light-${{ inputs.sha || 'main' }}
@@ -38,6 +45,13 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+    # Only the identity of the verified asset crosses into the publish job.
+    outputs:
+      sha: ${{ steps.rev.outputs.sha }}
+      short: ${{ steps.rev.outputs.short }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
       # The Electron/electron-builder output tree and node_modules together need
       # far more than the stock runner's ~14 GB.
@@ -199,32 +213,81 @@ jobs:
           ( cd "$out" && sha256sum "$(basename "$asset")" > "HermesLight-$short-linux-x86_64.AppImage.sha256" )
 
           {
-            echo "dir=$out"
-            echo "asset=$asset"
             echo "sha256=$(cut -d' ' -f1 "$out/HermesLight-$short-linux-x86_64.AppImage.sha256")"
             echo "size=$(stat -c %s "$asset")"
           } >> "$GITHUB_OUTPUT"
           echo "Verified $(numfmt --to=iec "$(stat -c %s "$asset")") AppImage"
 
+      # The verified asset is the only thing that crosses into the publishing
+      # job, which is what keeps a write token away from upstream's build.
+      - name: Upload the verified asset
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hermes-light-asset
+          path: ${{ runner.temp }}/asset
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summarize
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Hermes Light ${{ steps.rev.outputs.short }}"
+            echo
+            echo "- upstream commit: \`${{ steps.rev.outputs.sha }}\`"
+            echo "- asset: \`${{ steps.verify.outputs.size }}\` bytes"
+            echo "- sha256: \`${{ steps.verify.outputs.sha256 }}\`"
+            echo
+            echo "Verified and handed to the publish job."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # This job only signs a release: it downloads the asset the build verified
+    # and never checks out or executes upstream code.
+    permissions:
+      contents: write
+    steps:
+      - name: Download the verified asset
+        # Pinned to a release commit, as upstream pins it: a tag is mutable.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hermes-light-asset
+          path: ${{ runner.temp }}/asset
+
       - name: Publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ needs.build.outputs.sha }}
+          SHORT: ${{ needs.build.outputs.short }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           set -euo pipefail
-          sha='${{ steps.rev.outputs.sha }}'
-          short='${{ steps.rev.outputs.short }}'
-          tag="light-$short"
-          dir='${{ steps.verify.outputs.dir }}'
+          tag="light-$SHORT"
+          dir="$RUNNER_TEMP/asset"
+          asset="$dir/HermesLight-$SHORT-linux-x86_64.AppImage"
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::release $tag already exists; a commit is published once"
             exit 1
           fi
 
+          # The asset has been through artifact storage and a second runner, so
+          # re-check the digest the build recorded rather than trusting the copy.
+          test -s "$asset" || { echo "::error::missing $asset"; ls -l "$dir"; exit 1; }
+          ( cd "$dir" && sha256sum -c ./*.sha256 )
+          test "$(cut -d' ' -f1 "$dir"/*.sha256)" = "$SHA256" || {
+            echo "::error::artifact digest does not match the one the build verified"
+            exit 1
+          }
+
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           Hermes light desktop client for Linux x86_64, built from
-          [NousResearch/hermes-agent@${sha}](https://github.com/NousResearch/hermes-agent/commit/${sha}).
+          [NousResearch/hermes-agent@${SHA}](https://github.com/NousResearch/hermes-agent/commit/${SHA}).
 
           **Unofficial build.** Upstream publishes no light artifact, so this is
           built here from MIT-licensed source. It is not a NousResearch release
@@ -238,31 +301,28 @@ jobs:
           $(cat "$dir"/*.sha256)
           \`\`\`
 
-          Install on the desktop host with \`hermes-light-install ${short}\`,
+          Install on the desktop host with \`hermes-light-install ${SHORT}\`,
           which checks that digest before touching the installed app.
           EOF
 
           gh release create "$tag" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Hermes Light ${short} (Linux x86_64)" \
+            --title "Hermes Light ${SHORT} (Linux x86_64)" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --prerelease \
             "$dir"/*
 
-      - name: Summarize
-        if: always()
-        shell: bash
-        run: |
+          url=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
           {
-            echo "### Hermes Light ${{ steps.rev.outputs.short }}"
+            echo "### Published Hermes Light $SHORT"
             echo
-            echo "- upstream commit: \`${{ steps.rev.outputs.sha }}\`"
-            echo "- tag: \`light-${{ steps.rev.outputs.short }}\`"
-            echo "- sha256: \`${{ steps.verify.outputs.sha256 }}\`"
+            echo "- release: $url"
+            echo "- upstream commit: \`$SHA\`"
+            echo "- sha256: \`$SHA256\`"
             echo
             echo "On the desktop host:"
             echo
             echo '```sh'
-            echo "hermes-light-install ${{ steps.rev.outputs.short }}"
+            echo "hermes-light-install $SHORT"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
