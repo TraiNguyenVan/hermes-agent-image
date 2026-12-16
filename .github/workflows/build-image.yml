@@ -34,18 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      # The stock runner has ~14 GB usable and the image is 5.65 GB plus cache.
-      # This reclaims ~30 GB by dropping preinstalled SDKs.
-      - name: Free disk space
-        uses: jlumbroso/free-disk-space@v1.3.1
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
+      # ubuntu-24.04 gives 145 GB of root disk with ~87 GB free, far more than
+      # this 6 GB image plus its cache needs, so nothing is deleted to make
+      # room. The number is printed anyway: it is what decides whether a build
+      # fails, and assuming it once cost a third of every run.
+      - name: Report free space
+        shell: bash
+        run: df -h /
 
       - name: Checkout this repo
         uses: actions/checkout@v7

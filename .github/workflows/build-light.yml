@@ -53,18 +53,13 @@ jobs:
       short: ${{ steps.rev.outputs.short }}
       sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
-      # The Electron/electron-builder output tree and node_modules together need
-      # far more than the stock runner's ~14 GB.
-      - name: Free disk space
-        uses: jlumbroso/free-disk-space@v1.3.1
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
+      # The Electron/electron-builder output tree and node_modules want on the
+      # order of 15 GB. ubuntu-24.04 has ~87 GB free, so nothing is deleted to
+      # make room — and the preinstalled tool cache is kept, because upstream's
+      # build driver reads it rather than downloading its own copy.
+      - name: Report free space
+        shell: bash
+        run: df -h /
 
       # A pinned commit must still be reachable from upstream main, exactly as
       # build-image.yml requires: an arbitrary SHA (a fork's, a pull request's)
