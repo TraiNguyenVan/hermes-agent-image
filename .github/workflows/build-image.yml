@@ -48,7 +48,7 @@ jobs:
           swap-storage: true
 
       - name: Checkout this repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Registry references must be lowercase; GitHub logins need not be.
       - name: Normalize owner
@@ -105,17 +105,17 @@ jobs:
           echo "Build context $hash"
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build upstream base
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ${{ runner.temp }}/upstream
           platforms: linux/amd64
@@ -150,7 +150,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Build SSH wrapper
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
@@ -173,11 +173,38 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE"
           docker run --rm --network bridge --entrypoint hermes "$IMAGE" --version
-          docker run --rm --network bridge --entrypoint sh "$IMAGE" -ec '
+
+          # Boot the thing and knock on its doors, exactly as
+          # scripts/build-upstream.sh does. A binary that starts is not an image
+          # that serves: this is what catches a missing dependency or broken
+          # supervision wiring before the tag is trusted.
+          smoke=$(docker run -d --network bridge --sysctl net.ipv4.ip_nonlocal_bind=1 \
+            -e HERMES_DASHBOARD=1 -e HERMES_DASHBOARD_HOST=127.0.0.1 \
+            -e HERMES_DASHBOARD_PORT=9119 \
+            -e API_SERVER_ENABLED=true -e API_SERVER_HOST=127.0.0.1 \
+            -e API_SERVER_PORT=8642 -e API_SERVER_KEY=isolated-smoke-test \
+            "$IMAGE" gateway run)
+          trap 'docker rm -fv "$smoke" >/dev/null 2>&1 || true' EXIT
+
+          docker exec "$smoke" sh -eu -c '
             mkdir -p /run/sshd /etc/ssh/hostkeys
             ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/hostkeys/ssh_host_ed25519_key
             /usr/sbin/sshd -t -f /etc/ssh/hermes_sshd_config
           '
+
+          attempt=0
+          until docker exec "$smoke" sh -ec '
+            curl -fsS --max-time 3 http://127.0.0.1:9119/ >/dev/null
+            curl -fsS --max-time 3 -H "Authorization: Bearer isolated-smoke-test" http://127.0.0.1:8642/v1/models >/dev/null
+          ' 2>/dev/null; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 120 ] || [ "$(docker inspect -f '{{.State.Running}}' "$smoke")" != true ]; then
+              docker logs --tail 100 "$smoke" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+
           id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
           {
             echo "### Built \`${IMAGE}\`"
